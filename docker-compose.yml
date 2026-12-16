@@ -1,0 +1,22 @@
+services:
+  app:
+    build: .
+    image: groupbuy-service
+    container_name: groupbuy
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      PORT: 3000
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET을 .env에 설정하세요}
+      SEED_PASSWORD: ${SEED_PASSWORD:?SEED_PASSWORD를 .env에 설정하세요}
+      DB_PATH: /app/data/app.sqlite
+    volumes:
+      - groupbuy-data:/app/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+volumes:
+  groupbuy-data:
