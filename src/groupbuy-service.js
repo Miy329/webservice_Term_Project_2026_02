@@ -3,8 +3,8 @@ import { notFound, forbidden, conflict, badInput } from './errors.js';
 /*
  * 공동구매 업무 규칙
  *
- * 해외 배송비 분담: 1인 배송비 = ceil(배송비 총액 / 참여 인원).
- *   모집 중에는 '예상' 금액만 보여주고, 마감(CLOSED) 순간 참여마다 확정 금액을 저장합니다.
+ * 해외 배송비 분담: 1인 배송비 = ceil(배송비 총액 / 참여 인원)
+ *   모집 중에는 '예상' 금액만 보여주고, 마감(CLOSED) 순간 참여마다 확정 금액을 저장
  *   (11주차 쿠폰 예시: 미리보기는 계산만, 확정 시점에 다시 검사하고 저장)
  *
  * 면세 한도: 한 번에 들여오는 총 상품 금액이 면세 한도를 넘으면 전체에 관세가 붙으므로
@@ -77,12 +77,14 @@ export function createGroupBuyService(repo, { clock = () => new Date() } = {}) {
     if (gb.status !== 'RECRUITING') throw errors.notRecruiting();
     if (isPast(gb.deadline)) throw errors.deadlinePassed();
   }
+  // 수량 검사: 참여와 수량 변경이 같은 함수 사용 (같은 업무에는 같은 규칙)
+  // currentQty: 수량 변경일 때 본인의 기존 수량 (참여일 때는 0)
   function assertQuantity(gb, qty, currentQty = 0) {
-    if (qty > gb.perUserLimit) throw errors.overLimit(gb.perUserLimit);
-    const left = gb.maxQty - gb.joinedQty + currentQty;
-    if (qty > left) throw errors.overCapacity(left);
-    // 면세 한도: 참여 후 총 상품 금액이 한도 이하여야 함
-    const othersQty = gb.joinedQty - currentQty;
+    if (qty > gb.perUserLimit) throw errors.overLimit(gb.perUserLimit);   // 1인 한도 초과 → 409
+    const left = gb.maxQty - gb.joinedQty + currentQty;                    // 남은 수량 (본인 기존 수량은 돌려받은 것으로 계산)
+    if (qty > left) throw errors.overCapacity(left);                        // 최대 수량 초과 → 409
+    // 면세 한도: 참여 후 총 상품 금액이 한도 이하여야 함 (같으면 허용, 넘으면 거절)
+    const othersQty = gb.joinedQty - currentQty;                            // 본인을 뺀 다른 참여자들의 수량
     if (gb.taxMode === 'DUTY_FREE_ONLY' && (othersQty + qty) * gb.unitPrice > gb.dutyFreeLimit)
       throw errors.overDutyFree(gb.dutyFreeLimit, dutyFreeQtyLeft(gb.dutyFreeLimit, gb.unitPrice, othersQty));
   }
@@ -105,13 +107,14 @@ export function createGroupBuyService(repo, { clock = () => new Date() } = {}) {
       });
     },
 
-    // 주최자만, 모집 중일 때만. 참여자가 생기면 가격·1인 한도는 고정.
+    // 주최자만, 모집 중일 때만. 참여자가 생기면 가격,1인 한도는 고정.
     update(actor, id, patch) {
       return inTransaction(db, () => {
         const gb = load(id);
-        if (gb.hostId !== actor.id) throw forbidden('주최자만 수정할 수 있습니다.');
-        if (gb.status !== 'RECRUITING') throw errors.notRecruiting();
+        if (gb.hostId !== actor.id) throw forbidden('주최자만 수정할 수 있습니다.');   // 권한 → 403
+        if (gb.status !== 'RECRUITING') throw errors.notRecruiting();                  // 상태 → 409
         const next = { ...gb, ...patch };
+        // 참여자가 생기면 금액, 면세, 관세에 영향을 주는 항목은 잠금 (참여자 동의 없이 조건이 바뀌지 않게)
         if (gb.joinedQty > 0) {
           if (patch.unitPrice !== undefined && patch.unitPrice !== gb.unitPrice) throw errors.lockedField('가격');
           if (patch.perUserLimit !== undefined && patch.perUserLimit !== gb.perUserLimit) throw errors.lockedField('1인당 한도');
@@ -120,6 +123,7 @@ export function createGroupBuyService(repo, { clock = () => new Date() } = {}) {
           if (patch.originCountry !== undefined && patch.originCountry !== gb.originCountry) throw errors.lockedField('구매 국가');
           if (patch.shippingFee !== undefined && patch.shippingFee !== gb.shippingFee) throw errors.lockedField('배송비');
         }
+        // 입력값 검사(validateFields)보다 먼저 확인해야 BELOW_JOINED가 정확히 나옴 (테스트 G14로 발견한 순서 문제)
         if (next.maxQty < gb.joinedQty) throw conflict('BELOW_JOINED', `이미 ${gb.joinedQty}개가 참여되어 최대 수량을 그보다 줄일 수 없습니다.`);
         validateFields(next);
         repo.updateGroupBuy(id, next);
@@ -138,15 +142,17 @@ export function createGroupBuyService(repo, { clock = () => new Date() } = {}) {
       });
     },
 
+    // 참여: 존재(404) → 권한(주최자 X) → 상태(모집 중, 마감 전) → 중복 → 관세 동의 → 수량 순서로 검사 후 저장
     join(actor, id, qty, taxConsent = false) {
       return inTransaction(db, () => {
-        const gb = load(id);
-        if (gb.hostId === actor.id) throw errors.hostCannotJoin();
-        assertOpen(gb);
+        const gb = load(id);                                                    // 없으면 404
+        if (gb.hostId === actor.id) throw errors.hostCannotJoin();              // 주최자 본인은 참여 불가
+        assertOpen(gb);                                                         // 모집 중, 마감 시각 전
         const existing = repo.participationOf(id, actor.id);
-        if (existing?.status === 'JOINED') throw errors.alreadyJoined();
-        if (gb.taxMode === 'ALLOW_TAXED' && taxConsent !== true) throw errors.taxConsentRequired();
-        assertQuantity(gb, qty);
+        if (existing?.status === 'JOINED') throw errors.alreadyJoined();        // 중복 참여 불가
+        if (gb.taxMode === 'ALLOW_TAXED' && taxConsent !== true) throw errors.taxConsentRequired();   // 관세 감수 공구는 동의 필수
+        assertQuantity(gb, qty);                                                // 1인 한도, 남은 수량, 면세 한도
+        // 여기부터 저장: 참여 기록 + 모인 수량 증가 + 이력 (한 트랜잭션이라 중간 실패 시 전부 되돌림)
         let pid;
         if (existing) { repo.rejoin(existing.id, qty, taxConsent); pid = existing.id; }   // 취소했던 사람은 재참여
         else pid = repo.insertParticipation(id, actor.id, qty, taxConsent);
@@ -156,6 +162,7 @@ export function createGroupBuyService(repo, { clock = () => new Date() } = {}) {
       });
     },
 
+    // 수량 변경: 본인만, 모집 중이고 마감 전일 때만. 수량 검사는 참여와 같은 assertQuantity 사용
     changeQuantity(actor, participationId, qty) {
       return inTransaction(db, () => {
         const p = loadParticipation(participationId);
@@ -165,7 +172,7 @@ export function createGroupBuyService(repo, { clock = () => new Date() } = {}) {
         assertOpen(gb);
         assertQuantity(gb, qty, p.quantity);
         repo.setQuantity(p.id, qty);
-        repo.addJoinedQty(gb.id, qty - p.quantity);
+        repo.addJoinedQty(gb.id, qty - p.quantity);                             // 차이만큼만 모인 수량에 반영
         repo.log({ groupBuyId: gb.id, participationId: p.id, actorId: actor.id, action: 'CHANGE_QTY', quantity: qty, reason: `${p.quantity}→${qty}` });
         return repo.participation(p.id);
       });
@@ -178,7 +185,7 @@ export function createGroupBuyService(repo, { clock = () => new Date() } = {}) {
         if (p.userId !== actor.id) throw forbidden('본인의 참여만 취소할 수 있습니다.');
         if (p.status !== 'JOINED') throw errors.notActive();
         const gb = load(p.groupBuyId);
-        assertOpen(gb);
+        assertOpen(gb);                                                         // 마감 후면 NOT_RECRUITING(409)로 거절
         repo.cancelParticipation(p.id);
         repo.addJoinedQty(gb.id, -p.quantity);
         repo.log({ groupBuyId: gb.id, participationId: p.id, actorId: actor.id, action: 'LEAVE', fromStatus: 'JOINED', toStatus: 'CANCELLED', quantity: p.quantity });
@@ -192,12 +199,12 @@ export function createGroupBuyService(repo, { clock = () => new Date() } = {}) {
         const gb = load(id);
         if (!canManage(actor, gb)) throw forbidden('주최자 또는 관리자만 마감할 수 있습니다.');
         if (gb.status !== 'RECRUITING') throw errors.notRecruiting();
-        const reached = gb.joinedQty >= gb.targetQty;
-        if (!reached && !isPast(gb.deadline)) throw errors.targetNotReached();
-        const to = reached ? 'CLOSED' : 'FAILED';
+        const reached = gb.joinedQty >= gb.targetQty;                           // 목표 수량 달성 여부
+        if (!reached && !isPast(gb.deadline)) throw errors.targetNotReached();  // 목표 미달이면 조기 마감 불가
+        const to = reached ? 'CLOSED' : 'FAILED';                               // 달성 → 마감, 미달(마감 시각 후) → 모집 실패
         repo.setStatus(id, to);
         let reason = null;
-        if (to === 'FAILED') { repo.cancelAllParticipations(id); repo.resetJoinedQty(id); }
+        if (to === 'FAILED') { repo.cancelAllParticipations(id); repo.resetJoinedQty(id); }   // 실패 시 모든 참여 취소, 수량 0
         else {
           // 정산 확정: 지금 인원으로 1인 배송비를 계산해 저장 (이후 변하지 않음)
           const share = shippingShare(gb.shippingFee, gb.participantCount);
@@ -215,9 +222,9 @@ export function createGroupBuyService(repo, { clock = () => new Date() } = {}) {
         const p = loadParticipation(participationId);
         const gb = load(p.groupBuyId);
         if (!canManage(actor, gb)) throw forbidden('주최자 또는 관리자만 입금을 확인할 수 있습니다.');
-        if (gb.status !== 'CLOSED') throw errors.notClosed();
-        if (p.status !== 'JOINED') throw errors.notActive();
-        if (p.paidAt) throw errors.alreadyPaid();
+        if (gb.status !== 'CLOSED') throw errors.notClosed();        // 정산 확정(마감) 후에만
+        if (p.status !== 'JOINED') throw errors.notActive();           // 취소된 참여는 불가
+        if (p.paidAt) throw errors.alreadyPaid();                               // 한 번만 확인 (중복 요청 → 409)
         repo.markPaid(p.id);
         const amount = p.quantity * gb.unitPrice + (p.shippingShare ?? 0);
         repo.log({ groupBuyId: gb.id, participationId: p.id, actorId: actor.id, action: 'CONFIRM_PAYMENT', quantity: p.quantity, reason: `${amount}원` });
@@ -225,13 +232,14 @@ export function createGroupBuyService(repo, { clock = () => new Date() } = {}) {
       });
     },
 
+    // 완료: 마감(CLOSED) 상태이고 미입금 참여자가 0명일 때만
     complete(actor, id) {
       return inTransaction(db, () => {
         const gb = load(id);
         if (!canManage(actor, gb)) throw forbidden('주최자 또는 관리자만 완료 처리할 수 있습니다.');
         if (gb.status !== 'CLOSED') throw errors.invalidState();
-        const unpaid = repo.unpaidCount(id);
-        if (unpaid > 0) throw errors.unpaid(unpaid);
+        const unpaid = repo.unpaidCount(id);            // 입금 확인 안 된 참여자 수
+        if (unpaid > 0) throw errors.unpaid(unpaid);               // 한 명이라도 있으면 완료 불가
         repo.setStatus(id, 'COMPLETED');
         repo.log({ groupBuyId: id, actorId: actor.id, action: 'COMPLETE', fromStatus: 'CLOSED', toStatus: 'COMPLETED' });
         return repo.groupBuy(id);
@@ -243,7 +251,7 @@ export function createGroupBuyService(repo, { clock = () => new Date() } = {}) {
       return inTransaction(db, () => {
         const gb = load(id);
         if (!canManage(actor, gb)) throw forbidden('주최자 또는 관리자만 취소할 수 있습니다.');
-        if (TERMINAL.includes(gb.status)) throw errors.invalidState();
+        if (TERMINAL.includes(gb.status)) throw errors.invalidState();      // 완료, 실패, 취소된 공구는 다시 취소 불가
         repo.setStatus(id, 'CANCELLED');
         const cancelled = repo.cancelAllParticipations(id);
         repo.resetJoinedQty(id);
