@@ -36,6 +36,7 @@ public/                화면 (index.html, app.js, style.css)
 tests/                 자동화 테스트 (A: 인증, G: 업무 규칙, S: 배송비·입금, D: 면세 한도, X: 국가·관세 감수, Q: 검색·필터, C: 일관성)
 scripts/reset-db.js    DB 초기화
 docs/design.md         설계 문서 (보고서 재료)
+docs/report_draft.pdf  텀프로젝트 보고서 (초안)
 ```
 
 ## 로컬 실행
@@ -108,6 +109,10 @@ DB는 `groupbuy-data` 볼륨에 저장되어 컨테이너를 다시 만들어도
 4. `docker compose up -d --build`
 5. **다른 컴퓨터**의 브라우저에서 `http://<JCloud 주소>:<포트>` 접속 → 로그인 → 참여 → 마감까지 확인
 6. 화면은 API를 상대 경로(`/api/...`)로 호출하므로 배포 주소가 바뀌어도 수정할 필요가 없습니다.
+
+## 보고서
+
+- [텀프로젝트 보고서 초안 PDF](docs/report_draft.pdf): 서비스 소개, 설계, 핵심 규칙, 테스트, 배포 내용 (최종본 제출 전 수정 예정)
 
 ## 배포 정보 (제출 전에 채우기)
 
