@@ -114,8 +114,10 @@ DB는 `groupbuy-data` 볼륨에 저장되어 컨테이너를 다시 만들어도
 
 - [텀프로젝트 보고서 초안 PDF](docs/report_draft.pdf): 서비스 소개, 설계, 핵심 규칙, 테스트, 배포 내용 (최종본 제출 전 수정 예정)
 
-## 배포 정보 (제출 전에 채우기)
+## 배포 정보
 
-- 접속 주소: `http://__________`
+- 접속 주소: http://s.jedutools.io:41055
+- API 문서(Swagger): http://s.jedutools.io:41055/docs
+- 배포 환경: JCloud students 프로젝트 인스턴스(Ubuntu 24.04), Docker compose로 실행 (서버 내부 3000번 포트 → 외부 41055번)
+- 역할별 계정 아이디: admin(관리자), host1(주최자), alice, bob, charlie(참여자). 비밀번호는 LMS 제출란에만 적습니다.
 - 기능 확인 순서: alice·bob·charlie 로그인 → 머그컵 참여(1인 배송비가 줄어드는 것 확인) → host1 로그인 → 마감(배송비 확정) → 입금 확인 → 완료
-- 테스트 계정: LMS 제출란 참고
